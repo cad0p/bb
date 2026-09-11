@@ -137,5 +137,9 @@
   "bb-guide": {
     "category": "memory-and-context",
     "screenshots": []
+  },
+  "provider-usage-sources": {
+    "category": "agents-and-providers",
+    "screenshots": []
   }
 }
