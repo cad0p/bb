@@ -2,6 +2,7 @@ import {
   copyStoredThreadEventsInTransaction,
   findLastCompletedRootStoredTurn,
   findLastRootStoredTurnStarted,
+  isStoredProviderThreadOwnedByThread,
   listStoredEventRows,
   listStoredTurnCompletedRowsByTurnIds,
   type StoredEventRow,
@@ -48,6 +49,19 @@ function readTurnCompletion(
     throw new Error(`Expected turn/completed event #${row.sequence}`);
   }
   return { event, sequence: row.sequence };
+}
+
+function completionBelongsToSourceThread(
+  deps: Pick<AppDeps, "db">,
+  args: { completion: StoredTurnCompletion; sourceThreadId: string },
+): boolean {
+  return (
+    args.completion.event.providerThreadId !== null &&
+    isStoredProviderThreadOwnedByThread(deps.db, {
+      providerThreadId: args.completion.event.providerThreadId,
+      threadId: args.sourceThreadId,
+    })
+  );
 }
 
 function resolveCheckpointForkDescriptor(args: {
@@ -97,6 +111,16 @@ function resolveAnchoredForkPoint(
   if (completion.event.providerThreadId === null) {
     forkPointUnavailable(
       `Cannot fork at sequence ${args.sourceSeqEnd}: the turn containing it has no provider session`,
+    );
+  }
+  if (
+    !completionBelongsToSourceThread(deps, {
+      completion,
+      sourceThreadId: args.sourceThread.id,
+    })
+  ) {
+    forkPointUnavailable(
+      `Cannot fork at sequence ${args.sourceSeqEnd}: the turn containing it is recorded under another thread's provider session`,
     );
   }
   const latestRootTurn = findLastRootStoredTurnStarted(deps.db, {
@@ -178,7 +202,11 @@ export function resolveThreadForkPoint(
     turnId: lastCompletedTurn.turnId,
   });
   const descriptor =
-    completion === null
+    completion === null ||
+    !completionBelongsToSourceThread(deps, {
+      completion,
+      sourceThreadId: args.sourceThread.id,
+    })
       ? null
       : resolveCheckpointForkDescriptor({
           completion,

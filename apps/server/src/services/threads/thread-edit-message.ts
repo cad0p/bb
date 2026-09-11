@@ -8,6 +8,7 @@ import {
   getThread,
   hasQueuedThreadMessages,
   hasRootStoredTurnStarted,
+  isStoredProviderThreadOwnedByThread,
   listActiveBackgroundTaskCountsByThreadIds,
   type DbQueryConnection,
 } from "@bb/db";
@@ -266,6 +267,17 @@ function resolveEditableTurnCandidate(
       precedingCompletion.providerThreadId === null)
   ) {
     conflict("This earlier turn has no provider history");
+  }
+  if (
+    precedingCompletion?.providerThreadId != null &&
+    !isStoredProviderThreadOwnedByThread(db, {
+      providerThreadId: precedingCompletion.providerThreadId,
+      threadId: thread.id,
+    })
+  ) {
+    conflict(
+      "This earlier turn is recorded under another thread's provider session",
+    );
   }
   const precedingProviderCheckpoint =
     precedingTurnId === null
