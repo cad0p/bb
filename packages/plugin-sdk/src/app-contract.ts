@@ -1,4 +1,9 @@
-import type { ComponentPropsWithoutRef, ComponentType, ReactNode } from "react";
+import type {
+  ComponentPropsWithoutRef,
+  ComponentType,
+  CSSProperties,
+  ReactNode,
+} from "react";
 import type {
   PermissionMode,
   PromptInput,
@@ -1304,16 +1309,15 @@ export interface PluginCommandPaletteActionRegistration {
 }
 
 /**
- * Supply the inline React mark bb draws for one agent provider.
+ * Supply the inline React mark bb draws for one agent or environment provider.
  *
- * A manifest `branding.icon` (or a provider's `logoUrl`) is fetched and drawn
- * through `<img>`, a separate document where `currentColor` resolves to black
- * — invisible on dark themes and unreachable from app CSS. A component is
- * rendered inline, so it inherits the app's theme colors and the host's sizing
- * classes. Register a static color logo as a file and a theme-aware mark here.
+ * Declared provider logos render as currentColor masks without frontend code.
+ * Use this slot for custom inline React artwork. Host provider surfaces and
+ * experimental_ProviderIcon prefer this registration over declared artwork.
+ * Plugin manifest branding is separate and does not consult this slot.
  *
- * The host passes only `className` (sizing plus the provider's color class);
- * the component must render an inline SVG (or other inline markup) and must
+ * The host passes only `className` for sizing; color inherits from its wrapper.
+ * The component must render an inline SVG (or other inline markup) and must
  * not fetch. One registration per provider id per plugin; when two plugins
  * claim the same provider id the host keeps the first by plugin id and warns.
  */
@@ -1620,7 +1624,52 @@ export interface PluginAppContentScripts {
   register(registration: PluginContentScriptRegistration): void;
 }
 
+export interface ExperimentalIconProps {
+  name: string;
+  /** Used when the requested name is missing; defaults to the host Zap icon. */
+  fallback?: string;
+  className?: string;
+  style?: CSSProperties;
+  "aria-hidden"?: boolean | "true" | "false";
+  "aria-label"?: string;
+}
+
+/** Shared provider artwork without fetching provider metadata. */
+export interface ExperimentalProviderIconProps {
+  /** Agent or environment provider id, not the owning plugin id. */
+  providerId: string;
+  /** Declared asset URL from the provider record, when available. */
+  logoUrl?: string | null;
+  /** Declared glyph; resolves through the shared app icon registry. */
+  glyph?: string | null;
+  /** Optional theme colors from the provider's strings.iconTint. */
+  tint?: { light: string; dark: string } | null;
+  /** Used when no artwork is available; defaults to Code. */
+  fallback?: string;
+  className?: string;
+  "aria-hidden"?: boolean | "true" | "false";
+  "aria-label"?: string;
+}
+
+export interface ExperimentalIconRegistration {
+  /** Shared app name. Namespacing is recommended, but not required. */
+  name: string;
+  /** Inline artwork. Honor className for sizing; use currentColor for tint. */
+  component: ComponentType<{ className?: string }>;
+}
+
+export interface ExperimentalAppIcons {
+  /**
+   * Add or override an app icon during setup. Returns nothing; the host
+   * replaces registrations on reload and removes them on unload. Duplicate
+   * names within a plugin reject setup. Between plugins, the first plugin id
+   * in lexical order wins, independent of bundle load order.
+   */
+  register(registration: ExperimentalIconRegistration): void;
+}
+
 export interface PluginAppBuilder {
+  experimental_icons: ExperimentalAppIcons;
   slots: PluginAppSlots;
   composer: PluginAppComposer;
   contentScripts: PluginAppContentScripts;
@@ -2400,6 +2449,15 @@ export interface BbNavigate {
  * shims the specifier to that object on `globalThis.__bbPluginRuntime`.
  */
 export interface PluginSdkApp {
+  experimental_Icon: ComponentType<ExperimentalIconProps>;
+  /**
+   * Render provider slot override, then logoUrl, then glyph, then fallback.
+   * Supply metadata from providers.list/useProviders or environment providers;
+   * an id alone resolves frontend registrations, without fetching metadata.
+   * Updates on plugin load, reload and unload. Throwing or recursive overrides
+   * fall back to declared artwork. Logo assets render as currentColor masks.
+   */
+  experimental_ProviderIcon: ComponentType<ExperimentalProviderIconProps>;
   definePluginApp(setup: PluginAppSetup): PluginAppDefinition;
   useRpc<
     Contract extends PluginRpcContract = PluginRpcContract,

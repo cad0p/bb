@@ -1,3 +1,4 @@
+import { setAppIcons } from "@bb/shared-ui/icon-registry";
 import { useSyncExternalStore } from "react";
 import type {
   ComposerCustomization,
@@ -13,6 +14,7 @@ import type {
   PluginNavPanelRegistration,
   PluginNewThreadPanelActionRegistration,
   PluginProviderIconRegistration,
+  ExperimentalIconRegistration,
   PluginSettingsSectionRegistration,
   PluginSidebarFooterActionRegistration,
   ExperimentalSidebarNavigationRegistration,
@@ -51,6 +53,7 @@ export interface PluginRegistrationSet {
   messageActions?: readonly PluginMessageActionRegistration[];
   commandPaletteActions?: readonly PluginCommandPaletteActionRegistration[];
   providerIcons?: readonly PluginProviderIconRegistration[];
+  icons?: readonly ExperimentalIconRegistration[];
   timelineRenderers?: readonly PluginTimelineRendererRegistration[];
   environmentProviderInputs?: readonly PluginEnvironmentProviderInputsRegistration[];
 }
@@ -96,6 +99,7 @@ export interface PluginMessageActionSlot
   extends PluginMessageActionRegistration, PluginSlotBase {}
 export interface PluginCommandPaletteActionSlot
   extends PluginCommandPaletteActionRegistration, PluginSlotBase {}
+interface PluginIconSlot extends ExperimentalIconRegistration, PluginSlotBase {}
 interface PluginProviderIconSlot
   extends PluginProviderIconRegistration, PluginSlotBase {}
 export interface PluginTimelineRendererSlot
@@ -123,6 +127,7 @@ export interface PluginSlotSnapshot {
   messageActions: readonly PluginMessageActionSlot[];
   commandPaletteActions: readonly PluginCommandPaletteActionSlot[];
   providerIcons: readonly PluginProviderIconSlot[];
+  icons: readonly PluginIconSlot[];
   timelineRenderers: readonly PluginTimelineRendererSlot[];
   environmentProviderInputs: readonly PluginEnvironmentProviderInputsSlot[];
 }
@@ -147,6 +152,7 @@ export const EMPTY_PLUGIN_SLOT_SNAPSHOT: PluginSlotSnapshot = {
   messageActions: [],
   commandPaletteActions: [],
   providerIcons: [],
+  icons: [],
   timelineRenderers: [],
   environmentProviderInputs: [],
 };
@@ -178,6 +184,7 @@ const SLOT_KINDS: readonly SlotKind[] = [
   "messageActions",
   "commandPaletteActions",
   "providerIcons",
+  "icons",
   "timelineRenderers",
   "environmentProviderInputs",
 ];
@@ -233,6 +240,7 @@ function flattenRegistrations(
     messageActions: stamp(set.messageActions),
     commandPaletteActions: stamp(set.commandPaletteActions),
     providerIcons: stamp(set.providerIcons),
+    icons: stamp(set.icons),
     timelineRenderers: stamp(set.timelineRenderers),
     environmentProviderInputs: stamp(set.environmentProviderInputs),
   };
@@ -325,6 +333,7 @@ function buildSnapshot(previous: PluginSlotSnapshot): PluginSlotSnapshot {
   return changed ? next : previous;
 }
 
+let appliedIcons: PluginSlotSnapshot["icons"] = [];
 let openBatchDepth = 0;
 let batchMaxHoldMs = 0;
 let snapshotStale = false;
@@ -345,6 +354,31 @@ function flushChange(): void {
     batchFlushTimer = null;
   }
   rebuildIfStale();
+  if (snapshot.icons !== appliedIcons) {
+    appliedIcons = snapshot.icons;
+    const icons = new Map<string, PluginIconSlot>();
+    for (const icon of snapshot.icons) {
+      const previousIcon = icons.get(icon.name);
+      if (previousIcon !== undefined) {
+        console.warn(
+          `plugin ${icon.pluginId}: icon "${icon.name}" ignored; already registered by plugin ${previousIcon.pluginId}`,
+        );
+      } else {
+        icons.set(icon.name, icon);
+      }
+    }
+    setAppIcons(
+      new Map(
+        [...icons].map(([name, icon]) => [
+          name,
+          {
+            component: icon.component,
+            key: `${icon.pluginId}:${icon.generation}:${name}`,
+          },
+        ]),
+      ),
+    );
+  }
   if (!notifyPending) return;
   notifyPending = false;
   for (const listener of listeners) listener();
