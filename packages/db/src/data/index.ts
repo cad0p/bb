@@ -272,6 +272,8 @@ export {
   hasRootStoredTurnStarted,
   hasStoredTurnStarted,
   getLastStoredProviderThreadId,
+  isStoredProviderThreadOwnedByThread,
+  resolveStoredProviderThreadIds,
   getLastStoredTurnRequestEvent,
   getStoredTurnRequestEventForTurn,
   getLatestThreadOutputEventRow,

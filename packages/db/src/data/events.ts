@@ -3492,33 +3492,206 @@ export function getLatestCompletedThreadContextClearSequence(
   return row?.sequence ?? null;
 }
 
+interface StoredProviderThreadIdentityScope {
+  hostId: string | null;
+  providerId: string;
+  threadId: string;
+}
+
+interface StoredProviderThreadIdentityCandidate {
+  providerThreadId: string;
+  threadId: string;
+}
+
+interface FindStoredProviderThreadOwnersArgs {
+  hostId: string | null;
+  providerId: string;
+  providerThreadIds: readonly string[];
+}
+
+interface ResolveStoredProviderThreadIdsArgs {
+  threadIds: readonly string[];
+}
+
+interface IsStoredProviderThreadOwnedByThreadArgs {
+  providerThreadId: string;
+  threadId: string;
+}
+
+const storedProviderThreadIdentityEpochFilter = sql`${events.sequence} > COALESCE((
+  SELECT MAX(context_clear.sequence)
+  FROM events AS context_clear
+  WHERE context_clear.thread_id = ${events.threadId}
+    AND context_clear.type = 'system/operation'
+    AND json_extract(context_clear.data, '$.operation') = ${THREAD_CONTEXT_CLEAR_OPERATION}
+    AND json_extract(context_clear.data, '$.status') = 'completed'
+), 0)`;
+
+function listStoredProviderThreadIdentityScopes(
+  db: DbQueryConnection,
+  threadIds: readonly string[],
+): StoredProviderThreadIdentityScope[] {
+  return db
+    .select({
+      hostId: environments.hostId,
+      providerId: threads.providerId,
+      threadId: threads.id,
+    })
+    .from(threads)
+    .leftJoin(environments, eq(environments.id, threads.environmentId))
+    .where(inArray(threads.id, [...threadIds]))
+    .all();
+}
+
+function listStoredProviderThreadIdentityCandidates(
+  db: DbQueryConnection,
+  threadIds: readonly string[],
+): StoredProviderThreadIdentityCandidate[] {
+  return db
+    .select({
+      providerThreadId: sql<string>`${events.providerThreadId}`,
+      threadId: events.threadId,
+    })
+    .from(events)
+    .where(
+      and(
+        inArray(events.threadId, [...threadIds]),
+        eq(events.type, "thread/identity"),
+        isNotNull(events.providerThreadId),
+        storedProviderThreadIdentityEpochFilter,
+      ),
+    )
+    .orderBy(events.threadId, desc(events.sequence))
+    .all();
+}
+
+function findStoredProviderThreadOwners(
+  db: DbQueryConnection,
+  args: FindStoredProviderThreadOwnersArgs,
+): Map<string, string> {
+  const owners = new Map<string, string>();
+  if (args.providerThreadIds.length === 0) {
+    return owners;
+  }
+  const rows = db
+    .select({
+      providerThreadId: sql<string>`${events.providerThreadId}`,
+      threadId: events.threadId,
+    })
+    .from(events)
+    .innerJoin(threads, eq(threads.id, events.threadId))
+    .leftJoin(environments, eq(environments.id, threads.environmentId))
+    .where(
+      and(
+        eq(events.type, "thread/identity"),
+        inArray(events.providerThreadId, [...args.providerThreadIds]),
+        eq(threads.providerId, args.providerId),
+        args.hostId === null
+          ? undefined
+          : or(
+              isNull(environments.hostId),
+              eq(environments.hostId, args.hostId),
+            ),
+      ),
+    )
+    .orderBy(events.providerThreadId, events.createdAt, sql`${events}.rowid`)
+    .all();
+  for (const row of rows) {
+    if (!owners.has(row.providerThreadId)) {
+      owners.set(row.providerThreadId, row.threadId);
+    }
+  }
+  return owners;
+}
+
+function identityScopeKey(scope: StoredProviderThreadIdentityScope): string {
+  return JSON.stringify([scope.providerId, scope.hostId]);
+}
+
+export function resolveStoredProviderThreadIds(
+  db: DbQueryConnection,
+  args: ResolveStoredProviderThreadIdsArgs,
+): Map<string, string | null> {
+  const threadIds = [...new Set(args.threadIds)];
+  const resolved = new Map<string, string | null>(
+    threadIds.map((threadId) => [threadId, null]),
+  );
+  if (threadIds.length === 0) {
+    return resolved;
+  }
+  const candidatesByThreadId = new Map<string, string[]>();
+  for (const row of listStoredProviderThreadIdentityCandidates(db, threadIds)) {
+    const candidates = candidatesByThreadId.get(row.threadId) ?? [];
+    candidates.push(row.providerThreadId);
+    candidatesByThreadId.set(row.threadId, candidates);
+  }
+  if (candidatesByThreadId.size === 0) {
+    return resolved;
+  }
+  const scopes = listStoredProviderThreadIdentityScopes(db, [
+    ...candidatesByThreadId.keys(),
+  ]);
+  const scopeGroups = new Map<string, StoredProviderThreadIdentityScope[]>();
+  for (const scope of scopes) {
+    const key = identityScopeKey(scope);
+    scopeGroups.set(key, [...(scopeGroups.get(key) ?? []), scope]);
+  }
+  for (const group of scopeGroups.values()) {
+    const [first] = group;
+    if (first === undefined) {
+      continue;
+    }
+    const owners = findStoredProviderThreadOwners(db, {
+      hostId: first.hostId,
+      providerId: first.providerId,
+      providerThreadIds: [
+        ...new Set(
+          group.flatMap(
+            (scope) => candidatesByThreadId.get(scope.threadId) ?? [],
+          ),
+        ),
+      ],
+    });
+    for (const scope of group) {
+      const owned =
+        candidatesByThreadId
+          .get(scope.threadId)
+          ?.find(
+            (providerThreadId) =>
+              (owners.get(providerThreadId) ?? scope.threadId) ===
+              scope.threadId,
+          ) ?? null;
+      resolved.set(scope.threadId, owned);
+    }
+  }
+  return resolved;
+}
+
 export function getLastStoredProviderThreadId(
   db: DbQueryConnection,
   threadId: string,
 ): string | null {
-  const latestProviderRow = db
-    .select({ providerThreadId: events.providerThreadId })
-    .from(events)
-    .where(
-      sql`${events.threadId} = ${threadId}
-        AND ${events.providerThreadId} IS NOT NULL
-        AND ${events.sequence} > COALESCE((
-          SELECT MAX(context_clear.sequence)
-          FROM events AS context_clear
-          WHERE context_clear.thread_id = ${threadId}
-            AND context_clear.type = 'system/operation'
-            AND json_extract(context_clear.data, '$.operation') = ${THREAD_CONTEXT_CLEAR_OPERATION}
-            AND json_extract(context_clear.data, '$.status') = 'completed'
-        ), 0)`,
-    )
-    .orderBy(sql`${events.sequence} DESC`)
-    .limit(1)
-    .get();
-  if (!latestProviderRow?.providerThreadId) {
-    return null;
-  }
+  return (
+    resolveStoredProviderThreadIds(db, { threadIds: [threadId] }).get(
+      threadId,
+    ) ?? null
+  );
+}
 
-  return latestProviderRow.providerThreadId;
+export function isStoredProviderThreadOwnedByThread(
+  db: DbQueryConnection,
+  args: IsStoredProviderThreadOwnedByThreadArgs,
+): boolean {
+  const [scope] = listStoredProviderThreadIdentityScopes(db, [args.threadId]);
+  if (scope === undefined) {
+    return false;
+  }
+  const owner = findStoredProviderThreadOwners(db, {
+    hostId: scope.hostId,
+    providerId: scope.providerId,
+    providerThreadIds: [args.providerThreadId],
+  }).get(args.providerThreadId);
+  return owner === undefined || owner === args.threadId;
 }
 
 export function listThreadTurnInterruptionEventStates(
@@ -3581,40 +3754,13 @@ export function listThreadTurnInterruptionEventStates(
     }
   }
 
-  const latestProviderRows = db
-    .select({
-      providerThreadId: events.providerThreadId,
-      threadId: events.threadId,
-    })
-    .from(events)
-    .where(
-      and(
-        inArray(events.threadId, threadIds),
-        isNotNull(events.providerThreadId),
-        sql`${events.sequence} = (
-          SELECT MAX(latest.sequence)
-          FROM events AS latest
-          WHERE latest.thread_id = ${events.threadId}
-            AND latest.provider_thread_id IS NOT NULL
-            AND latest.sequence > COALESCE((
-              SELECT MAX(context_clear.sequence)
-              FROM events AS context_clear
-              WHERE context_clear.thread_id = ${events.threadId}
-                AND context_clear.type = 'system/operation'
-                AND json_extract(context_clear.data, '$.operation') = ${THREAD_CONTEXT_CLEAR_OPERATION}
-                AND json_extract(context_clear.data, '$.status') = 'completed'
-            ), 0)
-        )`,
-      ),
-    )
-    .all();
-  for (const row of latestProviderRows) {
-    if (row.providerThreadId === null) {
-      continue;
-    }
-    const state = statesByThreadId.get(row.threadId);
+  for (const [threadId, providerThreadId] of resolveStoredProviderThreadIds(
+    db,
+    { threadIds },
+  )) {
+    const state = statesByThreadId.get(threadId);
     if (state) {
-      state.latestProviderThreadId = row.providerThreadId;
+      state.latestProviderThreadId = providerThreadId;
     }
   }
 

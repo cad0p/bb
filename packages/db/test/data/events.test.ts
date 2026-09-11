@@ -22,6 +22,8 @@ import {
   getActiveStoredTurnId,
   getHighWaterMarks,
   getLastStoredProviderThreadId,
+  isStoredProviderThreadOwnedByThread,
+  resolveStoredProviderThreadIds,
   getLatestCompletedThreadContextClearSequence,
   getLatestStoredConversationOutlineSequence,
   getLastStoredTurnRequestEvent,
@@ -63,6 +65,7 @@ import { createEnvironment } from "../../src/data/environments.js";
 import { createProject } from "../../src/data/projects.js";
 import { createThread } from "../../src/data/threads.js";
 import { upsertHost } from "../../src/data/hosts.js";
+import type { DbConnection } from "../../src/connection.js";
 import { createMigratedConnection } from "../helpers/migrated-connection.js";
 
 function setup() {
@@ -2353,6 +2356,14 @@ describe("events", () => {
     expect(firstSequence).toBe(1);
     expect(secondSequence).toBe(2);
     expect(getActiveStoredTurnId(db, thread.id)).toBe("turn_1");
+    expect(getLastStoredProviderThreadId(db, thread.id)).toBeNull();
+    appendStoredThreadEvent(db, noopNotifier, {
+      threadId: thread.id,
+      scope: threadScope(),
+      providerThreadId: "provider_thr_1",
+      type: "thread/identity",
+      data: { providerThreadId: "provider_thr_1" },
+    });
     expect(getLastStoredProviderThreadId(db, thread.id)).toBe("provider_thr_1");
     expect(getLastStoredTurnRequestEvent(db, thread.id)).toMatchObject({
       threadId: thread.id,
@@ -2720,6 +2731,28 @@ describe("events", () => {
       {
         threadId: thread.id,
         sequence: 1,
+        scope: threadScope(),
+        providerThreadId: "provider_active",
+        type: "thread/identity",
+        itemId: null,
+        itemKind: null,
+        parentToolCallId: null,
+        data: JSON.stringify({ providerThreadId: "provider_active" }),
+      },
+      {
+        threadId: completedThread.id,
+        sequence: 1,
+        scope: threadScope(),
+        providerThreadId: "provider_done",
+        type: "thread/identity",
+        itemId: null,
+        itemKind: null,
+        parentToolCallId: null,
+        data: JSON.stringify({ providerThreadId: "provider_done" }),
+      },
+      {
+        threadId: thread.id,
+        sequence: 2,
         scope: turnScope("turn_active"),
         providerThreadId: "provider_active",
         type: "turn/started",
@@ -2733,7 +2766,7 @@ describe("events", () => {
       },
       {
         threadId: completedThread.id,
-        sequence: 1,
+        sequence: 2,
         scope: turnScope("turn_done"),
         providerThreadId: "provider_done",
         type: "turn/started",
@@ -2747,7 +2780,7 @@ describe("events", () => {
       },
       {
         threadId: completedThread.id,
-        sequence: 2,
+        sequence: 3,
         scope: turnScope("turn_done"),
         providerThreadId: "provider_done",
         type: "turn/completed",
@@ -2816,6 +2849,17 @@ describe("events", () => {
       {
         threadId: thread.id,
         sequence: 1,
+        scope: threadScope(),
+        providerThreadId: "provider_thr_1",
+        type: "thread/identity",
+        itemId: null,
+        itemKind: null,
+        parentToolCallId: null,
+        data: JSON.stringify({ providerThreadId: "provider_thr_1" }),
+      },
+      {
+        threadId: thread.id,
+        sequence: 2,
         scope: turnScope("root_turn"),
         providerThreadId: "provider_thr_1",
         type: "turn/started",
@@ -2829,7 +2873,7 @@ describe("events", () => {
       },
       {
         threadId: thread.id,
-        sequence: 2,
+        sequence: 3,
         scope: turnScope("child_turn"),
         providerThreadId: "provider_thr_1",
         type: "turn/started",
@@ -5456,5 +5500,315 @@ describe("hasParentedEventCrossingSequence", () => {
         threadId: thread.id,
       }),
     ).toBe(false);
+  });
+});
+
+describe("stored provider thread identity ownership", () => {
+  function setupPair(args: { secondProviderId?: string } = {}) {
+    const db = createMigratedConnection();
+    const host = upsertHost(db, noopNotifier, {
+      name: "identity-host",
+      type: "persistent",
+    });
+    const { project } = createProject(db, noopNotifier, {
+      name: "identity-project",
+      source: { type: "local_path", hostId: host.id, path: "/tmp/identity" },
+    });
+    const environment = createEnvironment(db, noopNotifier, {
+      projectId: project.id,
+      hostId: host.id,
+      path: "/tmp/identity",
+      status: "ready",
+      providerOwnsPath: false,
+    });
+    const first = createThread(db, noopNotifier, {
+      projectId: project.id,
+      environmentId: environment.id,
+      providerId: "codex",
+    });
+    const second = createThread(db, noopNotifier, {
+      projectId: project.id,
+      environmentId: environment.id,
+      providerId: args.secondProviderId ?? "codex",
+    });
+    return { db, environment, first, host, project, second };
+  }
+
+  function announceIdentity(
+    db: DbConnection,
+    args: { createdAt: number; providerThreadId: string; threadId: string },
+  ): void {
+    const sequence = (getHighWaterMarks(db, [args.threadId])[args.threadId] ?? 0) + 1;
+    insertEvents(db, noopNotifier, [
+      {
+        threadId: args.threadId,
+        sequence,
+        createdAt: args.createdAt,
+        scope: threadScope(),
+        providerThreadId: args.providerThreadId,
+        type: "thread/identity",
+        ...emptyItemFields,
+        data: JSON.stringify({ providerThreadId: args.providerThreadId }),
+      },
+    ]);
+  }
+
+  function completeTurnStampedWith(
+    db: DbConnection,
+    args: { providerThreadId: string; threadId: string; turnId: string },
+  ): void {
+    appendStoredThreadEvent(db, noopNotifier, {
+      threadId: args.threadId,
+      scope: turnScope(args.turnId),
+      providerThreadId: args.providerThreadId,
+      type: "turn/completed",
+      data: { providerThreadId: args.providerThreadId, status: "completed" },
+    });
+  }
+
+  it("ignores provider ids stamped on ordinary events", () => {
+    const { db, first, second } = setupPair();
+    announceIdentity(db, {
+      createdAt: 1_000,
+      providerThreadId: "session-alpha",
+      threadId: first.id,
+    });
+    announceIdentity(db, {
+      createdAt: 2_000,
+      providerThreadId: "session-beta",
+      threadId: second.id,
+    });
+    completeTurnStampedWith(db, {
+      providerThreadId: "session-beta",
+      threadId: first.id,
+      turnId: "turn-contaminated",
+    });
+
+    expect(getLastStoredProviderThreadId(db, first.id)).toBe("session-alpha");
+    expect(getLastStoredProviderThreadId(db, second.id)).toBe("session-beta");
+    db.$client.close();
+  });
+
+  it("skips an identity another thread announced first and falls back to the thread's own", () => {
+    const { db, first, second } = setupPair();
+    announceIdentity(db, {
+      createdAt: 1_000,
+      providerThreadId: "session-alpha",
+      threadId: first.id,
+    });
+    announceIdentity(db, {
+      createdAt: 2_000,
+      providerThreadId: "session-beta",
+      threadId: second.id,
+    });
+    announceIdentity(db, {
+      createdAt: 3_000,
+      providerThreadId: "session-beta",
+      threadId: first.id,
+    });
+
+    expect(getLastStoredProviderThreadId(db, first.id)).toBe("session-alpha");
+    expect(getLastStoredProviderThreadId(db, second.id)).toBe("session-beta");
+    expect(
+      isStoredProviderThreadOwnedByThread(db, {
+        providerThreadId: "session-beta",
+        threadId: first.id,
+      }),
+    ).toBe(false);
+    expect(
+      isStoredProviderThreadOwnedByThread(db, {
+        providerThreadId: "session-beta",
+        threadId: second.id,
+      }),
+    ).toBe(true);
+    expect(
+      isStoredProviderThreadOwnedByThread(db, {
+        providerThreadId: "session-alpha",
+        threadId: first.id,
+      }),
+    ).toBe(true);
+    expect(
+      isStoredProviderThreadOwnedByThread(db, {
+        providerThreadId: "session-unannounced",
+        threadId: first.id,
+      }),
+    ).toBe(true);
+    expect(
+      isStoredProviderThreadOwnedByThread(db, {
+        providerThreadId: "session-alpha",
+        threadId: "thr_missing",
+      }),
+    ).toBe(false);
+    db.$client.close();
+  });
+
+  it("resolves no session when a thread's only identity belongs to another thread", () => {
+    const { db, first, second } = setupPair();
+    announceIdentity(db, {
+      createdAt: 1_000,
+      providerThreadId: "session-beta",
+      threadId: second.id,
+    });
+    announceIdentity(db, {
+      createdAt: 2_000,
+      providerThreadId: "session-beta",
+      threadId: first.id,
+    });
+
+    expect(getLastStoredProviderThreadId(db, first.id)).toBeNull();
+    expect(getLastStoredProviderThreadId(db, second.id)).toBe("session-beta");
+    db.$client.close();
+  });
+
+  it("breaks same-millisecond claims by insertion order", () => {
+    const { db, first, second } = setupPair();
+    announceIdentity(db, {
+      createdAt: 1_000,
+      providerThreadId: "session-beta",
+      threadId: second.id,
+    });
+    announceIdentity(db, {
+      createdAt: 1_000,
+      providerThreadId: "session-beta",
+      threadId: first.id,
+    });
+
+    expect(getLastStoredProviderThreadId(db, second.id)).toBe("session-beta");
+    expect(getLastStoredProviderThreadId(db, first.id)).toBeNull();
+    db.$client.close();
+  });
+
+  it("keeps ownership after the owner clears its context", () => {
+    const { db, first, second } = setupPair();
+    announceIdentity(db, {
+      createdAt: 1_000,
+      providerThreadId: "session-alpha",
+      threadId: first.id,
+    });
+    announceIdentity(db, {
+      createdAt: 2_000,
+      providerThreadId: "session-alpha",
+      threadId: second.id,
+    });
+    appendStoredThreadEvent(db, noopNotifier, {
+      threadId: first.id,
+      scope: threadScope(),
+      type: "system/operation",
+      data: {
+        operation: THREAD_CONTEXT_CLEAR_OPERATION,
+        operationId: "evt_clear_owner",
+        status: "completed",
+        message: "Context cleared",
+      },
+    });
+
+    expect(getLastStoredProviderThreadId(db, first.id)).toBeNull();
+    expect(getLastStoredProviderThreadId(db, second.id)).toBeNull();
+    announceIdentity(db, {
+      createdAt: 3_000,
+      providerThreadId: "session-gamma",
+      threadId: first.id,
+    });
+    expect(getLastStoredProviderThreadId(db, first.id)).toBe("session-gamma");
+    db.$client.close();
+  });
+
+  it("scopes ownership to threads of the same provider on the same host", () => {
+    const { db, first, host, project, second } = setupPair({
+      secondProviderId: "claude-code",
+    });
+    const otherHost = upsertHost(db, noopNotifier, {
+      name: "identity-other-host",
+      type: "persistent",
+    });
+    const otherEnvironment = createEnvironment(db, noopNotifier, {
+      projectId: project.id,
+      hostId: otherHost.id,
+      path: "/tmp/identity-other",
+      status: "ready",
+      providerOwnsPath: false,
+    });
+    const otherHostThread = createThread(db, noopNotifier, {
+      projectId: project.id,
+      environmentId: otherEnvironment.id,
+      providerId: "codex",
+    });
+    const detachedThread = createThread(db, noopNotifier, {
+      projectId: project.id,
+      providerId: "codex",
+    });
+    announceIdentity(db, {
+      createdAt: 1_000,
+      providerThreadId: "session-shared",
+      threadId: second.id,
+    });
+    announceIdentity(db, {
+      createdAt: 2_000,
+      providerThreadId: "session-shared",
+      threadId: otherHostThread.id,
+    });
+    announceIdentity(db, {
+      createdAt: 3_000,
+      providerThreadId: "session-shared",
+      threadId: first.id,
+    });
+
+    expect(getLastStoredProviderThreadId(db, first.id)).toBe("session-shared");
+    expect(getLastStoredProviderThreadId(db, second.id)).toBe("session-shared");
+    expect(getLastStoredProviderThreadId(db, otherHostThread.id)).toBe(
+      "session-shared",
+    );
+
+    announceIdentity(db, {
+      createdAt: 500,
+      providerThreadId: "session-shared",
+      threadId: detachedThread.id,
+    });
+    expect(getLastStoredProviderThreadId(db, detachedThread.id)).toBe(
+      "session-shared",
+    );
+    expect(getLastStoredProviderThreadId(db, first.id)).toBeNull();
+    expect(host.id).not.toBe(otherHost.id);
+    db.$client.close();
+  });
+
+  it("resolves a batch of threads with the same rule as interruption state", () => {
+    const { db, first, second } = setupPair();
+    announceIdentity(db, {
+      createdAt: 1_000,
+      providerThreadId: "session-alpha",
+      threadId: first.id,
+    });
+    announceIdentity(db, {
+      createdAt: 2_000,
+      providerThreadId: "session-beta",
+      threadId: second.id,
+    });
+    completeTurnStampedWith(db, {
+      providerThreadId: "session-beta",
+      threadId: first.id,
+      turnId: "turn-contaminated",
+    });
+
+    expect(
+      resolveStoredProviderThreadIds(db, {
+        threadIds: [first.id, second.id, "thr_missing", first.id],
+      }),
+    ).toEqual(
+      new Map([
+        [first.id, "session-alpha"],
+        [second.id, "session-beta"],
+        ["thr_missing", null],
+      ]),
+    );
+    expect(
+      listThreadTurnInterruptionEventStates(db, {
+        threadIds: [first.id, second.id],
+      }).map((state) => state.latestProviderThreadId),
+    ).toEqual(["session-alpha", "session-beta"]);
+    expect(resolveStoredProviderThreadIds(db, { threadIds: [] })).toEqual(
+      new Map(),
+    );
+    db.$client.close();
   });
 });
