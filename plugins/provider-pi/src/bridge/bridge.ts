@@ -1,9 +1,15 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
@@ -25,6 +31,7 @@ import {
   providerInstallationStatusParamsSchema,
   providerMaintenanceParamsSchema,
   isStandaloneBuiltinCompactCommand,
+  mimeTypeFromExtension,
   modelListParamsSchema,
   runBridgeRequest,
   skillsConfigureParamsSchema,
@@ -79,7 +86,72 @@ import {
   resolvePiBridgeSessionDir,
   resolvePiSessionFilePath,
 } from "./session-paths.js";
-import { extractPiPromptInput } from "./turn-input.js";
+import {
+  extractPiPromptInput,
+  type PiPromptImageReader,
+} from "./turn-input.js";
+
+/**
+ * Where a prompt's pictures come from.
+ *
+ * bb hands a bridge prompt PARTS, not files. A `localImage` that is an absolute
+ * path is a file this machine has; one that is a bare name is a project
+ * attachment the server keeps under its own data dir, and this process cannot
+ * open it — so it is answered with a sentence instead of a note that repeats the
+ * name and tells the model nothing (the person saw the picture arrive and the
+ * model was told a file name, pc-tenant#2013).
+ *
+ * An `image` URL is inlined only when it is THIS bb's own server: the bridge is
+ * not the person's browser, and a prompt is not a licence to call out.
+ */
+const MAX_IMAGE_FETCH_BYTES = 8 * 1024 * 1024;
+const IMAGE_READER: PiPromptImageReader = {
+  async read(part) {
+    if (part.type === "localImage") {
+      const name = part.name ?? part.path;
+      if (!isAbsolute(part.path)) {
+        return {
+          reason: `it is the project attachment "${name}", which lives under this server's data dir and cannot be read from a host. Put the file in the thread's folder instead.`,
+        };
+      }
+      try {
+        const bytes = readFileSync(part.path);
+        return { bytes, mimeType: mimeTypeFromExtension(part.path) };
+      } catch {
+        return { reason: `this machine has no readable file at ${part.path}.` };
+      }
+    }
+    const serverBase = process.env.BB_SERVER_URL;
+    let url: URL;
+    try {
+      url = new URL(part.url);
+    } catch {
+      return { reason: "that is not a usable address." };
+    }
+    if (serverBase === undefined || url.origin !== new URL(serverBase).origin) {
+      return {
+        reason: "it is on the web, and this bridge only reads pictures from this bb.",
+      };
+    }
+    const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) {
+      return { reason: `this bb answered ${response.status} for it.` };
+    }
+    const declared = Number(response.headers.get("content-length") ?? "0");
+    if (declared > MAX_IMAGE_FETCH_BYTES) {
+      return {
+        reason: `it is ${(declared / (1024 * 1024)).toFixed(1)} MiB, over the ${MAX_IMAGE_FETCH_BYTES / (1024 * 1024)} MiB this bridge reads.`,
+      };
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const mimeType =
+      response.headers.get("content-type")?.split(";")[0]?.trim() ??
+      "application/octet-stream";
+    return { bytes, mimeType };
+  },
+};
+
+
 
 const piCommandSchema = z.discriminatedUnion("method", [
   z.object({
@@ -1107,7 +1179,7 @@ async function handleTurnStart(
     sendResult(id, { threadId: params.threadId });
     return;
   }
-  const input = extractPiPromptInput(params.input);
+  const input = await extractPiPromptInput(params.input, IMAGE_READER);
   if (input === null) {
     sendError(id, BRIDGE_JSON_RPC_ERRORS.INVALID_PARAMS, "Missing input text");
     return;
@@ -1135,7 +1207,7 @@ async function handleTurnSteer(
     sendError(id, -32000, "No active pi session");
     return;
   }
-  const input = extractPiPromptInput(params.input);
+  const input = await extractPiPromptInput(params.input, IMAGE_READER);
   if (input === null) {
     sendError(id, BRIDGE_JSON_RPC_ERRORS.INVALID_PARAMS, "Missing input text");
     return;

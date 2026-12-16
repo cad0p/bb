@@ -18,9 +18,53 @@ interface SelectedPiSkill {
   start: number;
 }
 
-export function extractPiPromptInput(
+/**
+ * The bytes of a picture a prompt names.
+ *
+ * bb hands a bridge a prompt PART, not a file: a `localImage` carries the
+ * stored NAME of a project attachment (`shot-1797461769670-fsla10.png`, a file
+ * under the server's own `attachments/<project>/`), and an `image` carries a
+ * URL. Neither is something `readFileSync` can open from the bridge's cwd,
+ * which is why both became a text note and the person watched their screenshot
+ * arrive while the model was told a file name.
+ *
+ * The host that owns the thread is the one that can answer, so it answers here.
+ * An implementation MUST NOT throw and MUST NOT return a picture it could not
+ * read: `{ reason }` is the sentence the model is shown instead.
+ */
+export interface PiPromptImageReader {
+  read(
+    part:
+      | { type: "localImage"; path: string; name?: string }
+      | { type: "image"; url: string },
+  ): Promise<{ bytes: Uint8Array; mimeType: string } | { reason: string }>;
+}
+
+/**
+ * The largest picture this bridge inlines. A model is handed base64, a third
+ * larger than the file, on every turn that carries it; bb's own upload cap is
+ * far above this, so a picture over it is NAMED rather than silently dropped.
+ */
+export const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
+
+const megabytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
+
+function inlineImage(
+  bytes: Uint8Array,
+  mimeType: string,
+): ImageContent | null {
+  if (bytes.byteLength > MAX_INLINE_IMAGE_BYTES) return null;
+  return {
+    type: "image",
+    data: Buffer.from(bytes).toString("base64"),
+    mimeType,
+  };
+}
+
+export async function extractPiPromptInput(
   input: PromptInput[],
-): ExtractedPiPromptInput | null {
+  reader?: PiPromptImageReader,
+): Promise<ExtractedPiPromptInput | null> {
   const chunks: string[] = [];
   const images: ImageContent[] = [];
   const skills: SelectedPiSkill[] = [];
@@ -36,6 +80,31 @@ export function extractPiPromptInput(
         });
       }
     } else if (item.type === "localImage") {
+      const named = item.name ?? item.path;
+      const answered = reader
+        ? await reader.read({
+            type: "localImage",
+            path: item.path,
+            name: item.name,
+          })
+        : undefined;
+      if (answered && "bytes" in answered) {
+        const inline = inlineImage(answered.bytes, answered.mimeType);
+        if (inline) {
+          images.push(inline);
+          continue;
+        }
+        chunks.push(
+          `[Attached image "${named}" did not come through: it is ${megabytes(answered.bytes.byteLength)} MiB, over the ${megabytes(MAX_INLINE_IMAGE_BYTES)} MiB this bridge hands the model. Ask them to send a smaller one.]`,
+        );
+        continue;
+      }
+      if (answered && "reason" in answered) {
+        chunks.push(
+          `[Attached image "${named}" did not come through: ${answered.reason} Tell them it did not arrive and ask them to send it again.]`,
+        );
+        continue;
+      }
       try {
         const data = readFileSync(item.path).toString("base64");
         images.push({
@@ -47,6 +116,26 @@ export function extractPiPromptInput(
         chunks.push(`[Attached image: ${item.path}]`);
       }
     } else if (item.type === "image") {
+      const answered = reader
+        ? await reader.read({ type: "image", url: item.url })
+        : undefined;
+      if (answered && "bytes" in answered) {
+        const inline = inlineImage(answered.bytes, answered.mimeType);
+        if (inline) {
+          images.push(inline);
+          continue;
+        }
+        chunks.push(
+          `[Attached image at ${item.url} did not come through: it is ${megabytes(answered.bytes.byteLength)} MiB, over the ${megabytes(MAX_INLINE_IMAGE_BYTES)} MiB this bridge hands the model.]`,
+        );
+        continue;
+      }
+      if (answered && "reason" in answered) {
+        chunks.push(
+          `[Attached image at ${item.url} did not come through: ${answered.reason}]`,
+        );
+        continue;
+      }
       chunks.push(`[Attached image: ${item.url}]`);
     } else if (item.type === "localFile") {
       chunks.push(
