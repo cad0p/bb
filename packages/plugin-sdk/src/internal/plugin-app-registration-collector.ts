@@ -898,13 +898,25 @@ export function collectPluginAppRegistrations(
     const kind = "slots.experimental_tab";
     const id = requireSlotId(kind, registration?.id);
     const context = registration.context;
-    if (context?.kind !== "thread" && context?.kind !== "nav-panel") {
-      throw new Error(`${kind}: context must be thread or nav-panel`);
+    if (
+      context?.kind !== "thread" &&
+      context?.kind !== "nav-panel" &&
+      context?.kind !== "app"
+    ) {
+      throw new Error(`${kind}: context must be thread, nav-panel or app`);
     }
     if (context.kind === "nav-panel") requireSlotId(kind, context.panelId);
+    if (context.kind === "app" && "panelId" in context) {
+      throw new Error(`${kind}: an app tab takes no panelId`);
+    }
     const availability = registration.availability;
     if (availability !== "fixed" && availability !== "action") {
       throw new Error(`${kind}: availability must be fixed or action`);
+    }
+    if (context.kind === "app" && availability !== "fixed") {
+      throw new Error(
+        `${kind}: an app tab must be fixed, because an action opens a closable instance on the surface that launched it`,
+      );
     }
     requireUniqueId(
       kind,

@@ -145,8 +145,16 @@ export type PluginNavTabSlot = Extract<
   PluginTabSlot,
   { context: { kind: "nav-panel" } }
 >;
+export type PluginAppTabSlot = Extract<
+  PluginTabSlot,
+  { context: { kind: "app" } }
+>;
 export type PluginThreadFixedTabSlot = Extract<
   PluginThreadTabSlot,
+  { availability: "fixed" }
+>;
+export type PluginAppFixedTabSlot = Extract<
+  PluginAppTabSlot,
   { availability: "fixed" }
 >;
 export function isThreadTab(tab: PluginTabSlot): tab is PluginThreadTabSlot {
@@ -154,6 +162,9 @@ export function isThreadTab(tab: PluginTabSlot): tab is PluginThreadTabSlot {
 }
 export function isNavTab(tab: PluginTabSlot): tab is PluginNavTabSlot {
   return tab.context.kind === "nav-panel";
+}
+export function isAppTab(tab: PluginTabSlot): tab is PluginAppTabSlot {
+  return tab.context.kind === "app";
 }
 export interface PluginThreadPanelActionSlot
   extends LegacyThreadPanelActionRegistration, PluginSlotBase {}

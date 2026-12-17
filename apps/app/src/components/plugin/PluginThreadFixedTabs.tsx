@@ -10,17 +10,46 @@ import {
 } from "@/lib/fixed-panel-tabs-state";
 import {
   FixedTabTargetScope,
+  getAppFixedTabOwnerId,
   getThreadFixedTabOwnerId,
 } from "@/lib/app-fixed-tab-navigation";
 import type { AppFixedTabReference } from "@/lib/app-navigation-host";
-import { isThreadTab, type PluginThreadFixedTabSlot } from "@/lib/plugin-slots";
+import {
+  isAppTab,
+  isThreadTab,
+  type PluginAppFixedTabSlot,
+  type PluginThreadFixedTabSlot,
+} from "@/lib/plugin-slots";
 import { PluginTabScope, usePluginTabs } from "./PluginTabs";
 import type { ExperimentalThreadEnvironment } from "@get-bb/plugin-sdk";
 
+export type ThreadFixedTabSlot =
+  | PluginThreadFixedTabSlot
+  | PluginAppFixedTabSlot;
+
 export interface ThreadFixedTabEntry {
-  slot: PluginThreadFixedTabSlot;
+  slot: ThreadFixedTabSlot;
   tab: FixedPanelViewTab;
   reference: AppFixedTabReference;
+}
+
+function threadFixedTabOwnerId(slot: ThreadFixedTabSlot): string {
+  return isAppTab(slot)
+    ? getAppFixedTabOwnerId(slot.pluginId)
+    : getThreadFixedTabOwnerId(slot.pluginId);
+}
+
+function renderThreadFixedTab(
+  slot: ThreadFixedTabSlot,
+  threadId: string,
+  environment: ExperimentalThreadEnvironment | null,
+) {
+  if (isAppTab(slot)) {
+    const AppComponent = slot.component;
+    return <AppComponent />;
+  }
+  const Component = slot.component;
+  return <Component threadId={threadId} environment={environment} />;
 }
 
 export function getThreadFixedTabTargetKey(
@@ -37,7 +66,6 @@ export function createThreadFixedTabDescriptor(
   open: (reference: AppFixedTabReference) => void,
 ) {
   const tooltip = entry.slot.tooltip ?? entry.slot.title;
-  const Component = entry.slot.component;
   return {
     ariaLabel: `Show ${tooltip.toLowerCase()} panel`,
     label: entry.slot.title,
@@ -55,7 +83,7 @@ export function createThreadFixedTabDescriptor(
           tabId={entry.reference.tabId}
           targetKey={getThreadFixedTabTargetKey(threadId, entry.reference)}
         >
-          <Component threadId={threadId} environment={environment} />
+          {renderThreadFixedTab(entry.slot, threadId, environment)}
         </FixedTabTargetScope>
       </PluginTabScope>
     ),
@@ -106,9 +134,9 @@ export function useThreadFixedTabs({
   const entries = useMemo<readonly ThreadFixedTabEntry[]>(
     () =>
       slots
-        .filter(isThreadTab)
         .filter(
-          (slot): slot is PluginThreadFixedTabSlot =>
+          (slot): slot is ThreadFixedTabSlot =>
+            (isThreadTab(slot) || isAppTab(slot)) &&
             slot.availability === "fixed",
         )
         .map((slot) => ({
@@ -118,7 +146,7 @@ export function useThreadFixedTabs({
             tabId: slot.id,
           }),
           reference: {
-            ownerId: getThreadFixedTabOwnerId(slot.pluginId),
+            ownerId: threadFixedTabOwnerId(slot),
             tabId: slot.id,
           },
         })),

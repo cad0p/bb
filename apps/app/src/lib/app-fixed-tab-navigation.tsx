@@ -105,6 +105,10 @@ export function getThreadFixedTabOwnerId(pluginId: string): string {
   return `plugin-thread:${pluginId}`;
 }
 
+export function getAppFixedTabOwnerId(pluginId: string): string {
+  return `plugin-app:${pluginId}`;
+}
+
 const rejectPanelIntent = () => false;
 export const UNAVAILABLE_APP_PANEL_CONTROLLER: AppPanelController = {
   openTab: rejectPanelIntent,

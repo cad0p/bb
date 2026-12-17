@@ -11,7 +11,12 @@ import { atom, useAtom } from "jotai";
 import { atomFamily } from "jotai-family";
 import type { Host } from "@bb/domain";
 import { PluginTabScope, usePluginTabs } from "./PluginTabs";
-import type { PluginNavTabSlot } from "@/lib/plugin-slots";
+import {
+  isAppTab,
+  type PluginAppFixedTabSlot,
+  type PluginAppTabSlot,
+  type PluginNavTabSlot,
+} from "@/lib/plugin-slots";
 import {
   createPanelActionDestination,
   runPluginPanelAction,
@@ -90,6 +95,7 @@ import {
 import { useBindPluginActionContext } from "@/lib/plugin-action-context-provider";
 import {
   FixedTabTargetScope,
+  getAppFixedTabOwnerId,
   getPluginFixedTabOwnerId,
   useAppPanelController,
   useSetFixedTabTarget,
@@ -129,25 +135,44 @@ function PluginFixedTabContent({
   panelId: string;
   panelStateId: string;
   pluginId: string;
-  registration: Extract<PluginNavTabSlot, { availability: "fixed" }>;
+  registration: PluginPageFixedTabRegistration;
   subPath: string;
 }) {
   if (!isOpen) return null;
-  const FixedTabComponent = registration.component;
   return (
     <PluginTabScope
       slot={registration}
-      instanceId={`nav-panel/${pluginId}/${panelId}`}
+      instanceId={
+        isAppTab(registration)
+          ? `app/${pluginId}`
+          : `nav-panel/${pluginId}/${panelId}`
+      }
     >
       <FixedTabTargetScope
         ownerId={fixedTabOwnerId}
         tabId={registration.id}
         targetKey={`${panelStateId}\0${registration.id}`}
       >
-        <FixedTabComponent subPath={subPath} />
+        {renderPluginPageFixedTab(registration, subPath)}
       </FixedTabTargetScope>
     </PluginTabScope>
   );
+}
+
+type PluginPageFixedTabRegistration =
+  | Extract<PluginNavTabSlot, { availability: "fixed" }>
+  | PluginAppFixedTabSlot;
+
+function renderPluginPageFixedTab(
+  registration: PluginPageFixedTabRegistration,
+  subPath: string,
+) {
+  if (isAppTab(registration)) {
+    const AppComponent = registration.component;
+    return <AppComponent />;
+  }
+  const FixedTabComponent = registration.component;
+  return <FixedTabComponent subPath={subPath} />;
 }
 
 function renderFileOpenerOriginalTabContent(
@@ -233,14 +258,15 @@ export function PluginPanelRightPanelHost({
   const pageTabs = useMemo(
     () =>
       registeredTabs.slots.filter(
-        (tab): tab is PluginNavTabSlot => tab.context.kind === "nav-panel",
+        (tab): tab is PluginNavTabSlot | PluginAppTabSlot =>
+          tab.context.kind === "nav-panel" || tab.context.kind === "app",
       ),
     [registeredTabs.slots],
   );
   const pageFixedTabs = useMemo(
     () =>
       pageTabs.filter(
-        (tab): tab is Extract<PluginNavTabSlot, { availability: "fixed" }> =>
+        (tab): tab is PluginPageFixedTabRegistration =>
           tab.availability === "fixed",
       ),
     [pageTabs],
@@ -405,6 +431,13 @@ export function PluginPanelRightPanelHost({
     pluginId,
     panel?.id ?? panelPath,
   );
+  const fixedTabOwnerIdOf = useCallback(
+    (registration: PluginPageFixedTabRegistration) =>
+      isAppTab(registration)
+        ? getAppFixedTabOwnerId(pluginId)
+        : fixedTabOwnerId,
+    [fixedTabOwnerId, pluginId],
+  );
   const fixedTabDestinations = useMemo<readonly AppFixedTabDestination[]>(
     () =>
       pageFixedTabs.flatMap((registration) => {
@@ -415,7 +448,7 @@ export function PluginPanelRightPanelHost({
         return [
           {
             tab: {
-              ownerId: fixedTabOwnerId,
+              ownerId: fixedTabOwnerIdOf(registration),
               tabId: registration.id,
             },
             panelTabId: () => tab.id,
@@ -440,7 +473,7 @@ export function PluginPanelRightPanelHost({
       }),
     [
       fixedViewTabs,
-      fixedTabOwnerId,
+      fixedTabOwnerIdOf,
       panelStateId,
       pageFixedTabs,
       revealPanel,
@@ -629,7 +662,7 @@ export function PluginPanelRightPanelHost({
             onSelect: () => {
               panelController.openTab({
                 tab: {
-                  ownerId: fixedTabOwnerId,
+                  ownerId: fixedTabOwnerIdOf(registration),
                   tabId: registration.id,
                 },
                 availability: "fixed",
@@ -638,7 +671,7 @@ export function PluginPanelRightPanelHost({
             renderContent: () =>
               panel === null ? null : (
                 <PluginFixedTabContent
-                  fixedTabOwnerId={fixedTabOwnerId}
+                  fixedTabOwnerId={fixedTabOwnerIdOf(registration)}
                   isOpen={isOpen}
                   panelId={panel.id}
                   panelStateId={panelStateId}
@@ -655,7 +688,7 @@ export function PluginPanelRightPanelHost({
     [
       fixedViewTabs,
       pageFixedTabs,
-      fixedTabOwnerId,
+      fixedTabOwnerIdOf,
       isOpen,
       panelController,
       panel,

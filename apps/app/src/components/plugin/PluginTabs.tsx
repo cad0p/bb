@@ -7,10 +7,12 @@ import {
   type ReactNode,
 } from "react";
 import {
+  isAppTab,
   isNavTab,
   isThreadTab,
   useIsPluginFrontendSettled,
   usePluginSlotKind,
+  type PluginAppTabSlot,
   type PluginNavTabSlot,
   type PluginTabSlot,
   type PluginThreadTabSlot,
@@ -91,6 +93,10 @@ const navTabVisibilityHosts = new WeakMap<
   PluginNavTabSlot,
   { Visibility: ComponentType<NavTabHostProps> }
 >();
+const appTabVisibilityHosts = new WeakMap<
+  PluginAppTabSlot,
+  { Visibility: ComponentType<HostProps> }
+>();
 
 function threadTabVisibilityHost(
   slot: PluginThreadTabSlot & {
@@ -109,6 +115,22 @@ function threadTabVisibilityHost(
   }
   const host = { Visibility: ThreadTabVisibility };
   threadTabVisibilityHosts.set(slot, host);
+  return host;
+}
+
+function appTabVisibilityHost(
+  slot: PluginAppTabSlot & {
+    useVisible: NonNullable<PluginAppTabSlot["useVisible"]>;
+  },
+) {
+  const existing = appTabVisibilityHosts.get(slot);
+  if (existing !== undefined) return existing;
+  function AppTabVisibility(props: HostProps) {
+    const visible = slot.useVisible({}) ?? true;
+    return <VisibilityResult {...props} slot={slot} visible={visible} />;
+  }
+  const host = { Visibility: AppTabVisibility };
+  appTabVisibilityHosts.set(slot, host);
   return host;
 }
 
@@ -155,6 +177,11 @@ function Visibility({
     const host = navTabVisibilityHost(slot);
     return <host.Visibility {...hostProps} subPath={context.subPath} />;
   }
+  if (isAppTab(slot)) {
+    if (!hasUseVisible(slot)) return <VisibilityResult {...props} visible />;
+    const host = appTabVisibilityHost(slot);
+    return <host.Visibility {...hostProps} />;
+  }
   return <VisibilityResult {...props} visible={false} />;
 }
 
@@ -177,11 +204,13 @@ export function usePluginTabs(
       contextKey === ""
         ? []
         : tabs.filter((slot) =>
-            slot.context.kind === "thread"
-              ? kind === "thread"
-              : kind === "nav-panel" &&
-                slot.pluginId === pluginId &&
-                slot.context.panelId === panelId,
+            slot.context.kind === "app"
+              ? true
+              : slot.context.kind === "thread"
+                ? kind === "thread"
+                : kind === "nav-panel" &&
+                  slot.pluginId === pluginId &&
+                  slot.context.panelId === panelId,
           ),
     [tabs, kind, panelId, pluginId, contextKey],
   );

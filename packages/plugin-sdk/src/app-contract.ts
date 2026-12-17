@@ -1172,10 +1172,23 @@ export interface PluginNavPanelRegistration {
 export interface ExperimentalThreadTabActionContext
   extends ExperimentalPluginActionContext, ExperimentalThreadTabProps {}
 
-/** Where a plugin tab belongs. Navigation panels are owned by the registering plugin. */
+/**
+ * Where a plugin tab belongs. Navigation panels are owned by the registering
+ * plugin. An `app` tab belongs to every panel: it is drawn in whatever panel
+ * the window has, whichever route is open, and its component gets no
+ * route-specific props.
+ */
 export type ExperimentalTabContext =
   | { kind: "thread" }
-  | { kind: "nav-panel"; panelId: string };
+  | { kind: "nav-panel"; panelId: string }
+  | { kind: "app" };
+
+/**
+ * Props handed to an `{ context: { kind: "app" } }` tab's component and
+ * `useVisible`: none. An app tab is not tied to a thread, a panel or a
+ * sub-path, so there is nothing to hand it.
+ */
+export type ExperimentalAppTabProps = Record<string, never>;
 
 export interface ExperimentalTabReference {
   id: string;
@@ -1211,7 +1224,9 @@ type ExperimentalTabContextProps<C extends ExperimentalTabContext> = C extends {
   kind: "thread";
 }
   ? ExperimentalThreadTabProps
-  : PluginNavPanelProps;
+  : C extends { kind: "app" }
+    ? ExperimentalAppTabProps
+    : PluginNavPanelProps;
 
 type ExperimentalTabInput<
   C extends ExperimentalTabContext,
@@ -1285,6 +1300,16 @@ export type ExperimentalTabRegistration = ExperimentalTabCommon &
             experimental_target?: ExperimentalFixedTabTargetContract<JsonValue>;
           })
       ))
+    | ({
+        context: { kind: "app" };
+        useVisible?(props: ExperimentalAppTabProps): boolean;
+      } & ExperimentalTabLifecycle<
+        ExperimentalAppTabProps,
+        ExperimentalAppTabProps
+      > & {
+          availability: "fixed";
+          experimental_target?: ExperimentalFixedTabTargetContract<JsonValue>;
+        })
   );
 
 /** Context handed to an `experimental_newThreadPanelAction`'s `run`. */

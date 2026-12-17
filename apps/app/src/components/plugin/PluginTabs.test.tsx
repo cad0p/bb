@@ -28,8 +28,10 @@ import {
 import {
   resetPluginSlotStoreForTest,
   setPluginSlotRegistrations,
+  isAppTab,
   isNavTab,
   isThreadTab,
+  type PluginTabSlot,
 } from "@/lib/plugin-slots";
 import {
   createPluginFixedPanelTab,
@@ -42,6 +44,7 @@ import {
   useUpdateFixedPanelTabsState,
 } from "@/lib/fixed-panel-tabs";
 import {
+  getAppFixedTabOwnerId,
   getPluginFixedTabOwnerId,
   getThreadFixedTabOwnerId,
   createAppPanelController,
@@ -84,7 +87,8 @@ function Host({ context }: { context: PluginTabContext }) {
                 })
               : createPluginPageFixedPanelTab({
                   pluginId: slot.pluginId,
-                  pageId: slot.context.panelId,
+                  pageId:
+                    slot.context.kind === "app" ? "app" : slot.context.panelId,
                   fixedTabId: slot.id,
                 }),
         })),
@@ -108,6 +112,8 @@ function Host({ context }: { context: PluginTabContext }) {
     context.kind === "thread"
       ? getThreadFixedTabOwnerId("example")
       : getPluginFixedTabOwnerId("example", context.panelId);
+  const ownerIdOf = (slot: PluginTabSlot) =>
+    isAppTab(slot) ? getAppFixedTabOwnerId("example") : ownerId;
   const destinations: AppFixedTabDestination[] = slots.map((slot) =>
     slot.availability === "action"
       ? {
@@ -115,10 +121,10 @@ function Host({ context }: { context: PluginTabContext }) {
             action: slot,
             openPluginPanel: files.openPluginPanel,
           }),
-          tab: { ownerId, tabId: slot.id },
+          tab: { ownerId: ownerIdOf(slot), tabId: slot.id },
         }
       : {
-          tab: { ownerId, tabId: slot.id },
+          tab: { ownerId: ownerIdOf(slot), tabId: slot.id },
           panelTabId: () => null,
           open: () => {
             const tab = fixed.find((entry) => entry.slot === slot)?.tab;
@@ -146,7 +152,7 @@ function Host({ context }: { context: PluginTabContext }) {
               close: () => undefined,
               destinations,
             })).openTab({
-              tab: { ownerId, tabId: slot.id },
+              tab: { ownerId: ownerIdOf(slot), tabId: slot.id },
               availability: slot.availability,
               ...(slot.availability === "action"
                 ? { params: { item: "one" } }
@@ -175,6 +181,8 @@ function Host({ context }: { context: PluginTabContext }) {
             <entry.slot.component
               subPath={context.kind === "nav-panel" ? context.subPath : ""}
             />
+          ) : isAppTab(entry.slot) ? (
+            <entry.slot.component />
           ) : null}
         </PluginTabScope>
       ) : null}
@@ -359,3 +367,103 @@ it.each(cases)(
     } else expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
   },
 );
+
+const APP_TAB = {
+  id: "feed",
+  title: "Activity",
+  icon: "Info",
+  context: { kind: "app" },
+  availability: "fixed",
+  component: () => <div>Feed content</div>,
+};
+
+function collectTabs(...tabs: readonly unknown[]): () => unknown {
+  return () =>
+    collectPluginAppRegistrations(
+      definePluginApp((app) => {
+        for (const tab of tabs)
+          app.slots.experimental_tab(tab as ExperimentalTabRegistration);
+      }),
+    );
+}
+
+function registerTabs(...tabs: readonly unknown[]) {
+  const collect = collectTabs(...tabs);
+  setPluginSlotRegistrations("example", collect() as never);
+}
+
+function renderHost(context: PluginTabContext) {
+  return render(<Host context={context} />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <MemoryRouter>{children}</MemoryRouter>
+      </QueryClientProvider>
+    ),
+  });
+}
+
+const appTabContexts = [
+  ["a thread", { kind: "thread", threadId: "thr_one", environment: null }],
+  [
+    "another plugin's page",
+    { kind: "nav-panel", pluginId: "other", panelId: "board", subPath: "x" },
+  ],
+] as const;
+
+it.each(appTabContexts)("returns an app tab to %s", (_label, context) => {
+  registerTabs(APP_TAB);
+  renderHost(context as PluginTabContext);
+  expect(screen.getByRole("button", { name: "Open Activity" })).toBeTruthy();
+});
+
+it("keeps an app tab next to a nav-panel tab, and the nav-panel tab off another plugin's page", () => {
+  registerTabs(APP_TAB, {
+    id: "board-tab",
+    title: "Board tab",
+    icon: "Info",
+    context: { kind: "nav-panel", panelId: "board" },
+    availability: "fixed",
+    component: () => <div>Board content</div>,
+  });
+  renderHost({
+    kind: "nav-panel",
+    pluginId: "other",
+    panelId: "board",
+    subPath: "x",
+  });
+  expect(screen.getByRole("button", { name: "Open Activity" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open Board tab" })).toBeNull();
+});
+
+it("collects an app tab beside a thread tab with the same id", () => {
+  expect(() =>
+    collectTabs(APP_TAB, {
+      id: "feed",
+      title: "Activity",
+      icon: "Info",
+      context: { kind: "thread" },
+      availability: "fixed",
+      component: () => null,
+    })(),
+  ).not.toThrow();
+});
+
+it("refuses a panelId on an app tab", () => {
+  expect(() =>
+    collectTabs({ ...APP_TAB, context: { kind: "app", panelId: "x" } })(),
+  ).toThrow(/an app tab takes no panelId/);
+});
+
+it("refuses a second app tab with the same id", () => {
+  expect(() => collectTabs(APP_TAB, { ...APP_TAB })()).toThrow(/duplicate id/);
+});
+
+it("refuses an app tab with action availability", () => {
+  expect(() => collectTabs({ ...APP_TAB, availability: "action" })()).toThrow(
+    /an app tab must be fixed/,
+  );
+});

@@ -40,6 +40,24 @@ import {
   useThreadFixedTabs,
 } from "./PluginThreadFixedTabs";
 
+function installAppTab(title = "Activity") {
+  setPluginSlotRegistrations(
+    "example",
+    collectPluginAppRegistrations(
+      definePluginApp((app) => {
+        app.slots.experimental_tab({
+          context: { kind: "app" },
+          availability: "fixed",
+          id: "feed",
+          title,
+          icon: "Info",
+          component: () => <div>Feed panel</div>,
+        });
+      }),
+    ),
+  );
+}
+
 function install(title = "Status") {
   setPluginSlotRegistrations(
     "example",
@@ -159,6 +177,16 @@ describe("thread fixed-tab contract", () => {
     expect(screen.getByText("thr_one:Status@env_one")).toBeTruthy();
     view.changeEnvironment("env_hidden");
     expect(screen.queryByRole("button", { name: "Status" })).toBeNull();
+  });
+
+  it("draws an app tab on a thread, with no thread props", () => {
+    installAppTab();
+    const view = mount("thr_one", "env_one");
+    expect(screen.getByRole("button", { name: "Activity" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    expect(screen.getByText("Feed panel")).toBeTruthy();
+    view.changeThread("thr_two");
+    expect(screen.getByText("Feed panel")).toBeTruthy();
   });
 
   it("keeps a restored selection while registrations and initial visibility are loading", () => {
