@@ -139,9 +139,18 @@ const startPluginUpdateMock = vi.hoisted(() => vi.fn());
 const pluginUpdateJobs = vi.hoisted(() => ({
   current: [] as import("@bb/server-contract").PluginUpdateJob[],
 }));
+const installedPlugins = vi.hoisted(() => ({
+  current: undefined as
+    | import("@bb/server-contract").PluginShellSummary[]
+    | undefined,
+}));
 
 vi.mock("@/hooks/queries/plugin-management-queries", () => ({
   usePluginUpdateCheck: () => ({ isFetching: false }),
+}));
+
+vi.mock("@/hooks/queries/plugin-shell-summary-queries", () => ({
+  usePluginShellSummary: () => ({ data: installedPlugins.current }),
 }));
 
 vi.mock("@/hooks/queries/plugin-update-job-queries", async (original) => ({
@@ -381,6 +390,7 @@ function useWebApp(): void {
 beforeEach(() => {
   hostDaemon.localDaemonHostId = null;
   pluginUpdateJobs.current = [];
+  installedPlugins.current = undefined;
   vi.mocked(sdk.system.appUpdate).mockResolvedValue(
     makeAppUpdateStatus({
       available: null,
@@ -2387,5 +2397,61 @@ describe("MobileAppUpdateRow", () => {
     expect(
       screen.getByRole("button", { name: /Open the bb app download/ }),
     ).toBeTruthy();
+  });
+});
+
+describe("a piercloud's updates on the Updates page", () => {
+  const pcPlugin = { id: "provider-pi-durable", enabled: true };
+  const pcSection = () =>
+    document.querySelector<HTMLElement>('[data-updates-domain="pc"]');
+
+  function makePlugin(id: string, enabled: boolean) {
+    return makePluginShellSummary({ id, enabled });
+  }
+
+  it("is a door to the plugin's own page, and claims no state of its own", () => {
+    installedPlugins.current = [makePlugin(pcPlugin.id, pcPlugin.enabled)];
+    useWebApp();
+
+    renderSection();
+
+    const section = pcSection();
+    expect(section).not.toBeNull();
+    const link = within(section as HTMLElement).getByRole("link", {
+      name: /Your piercloud's updates/,
+    });
+    expect(link.getAttribute("href")).toBe(
+      ["/plugins/provider-pi-durable", "piercloud", "updates"].join("/"),
+    );
+    expect(
+      within(section as HTMLElement).getByText(
+        /This page reads bb's own updates, not your piercloud's/,
+      ),
+    ).toBeTruthy();
+    expect(
+      within(section as HTMLElement).queryByText(/up to date/i),
+    ).toBeNull();
+    expect(
+      within(section as HTMLElement).queryByText(/nothing to update/i),
+    ).toBeNull();
+    expect(section?.querySelector("[data-update-state]")).toBeNull();
+  });
+
+  it("is absent on a bb that is not a piercloud", () => {
+    installedPlugins.current = [makePlugin("home", true)];
+    useWebApp();
+
+    renderSection();
+
+    expect(pcSection()).toBeNull();
+  });
+
+  it("is absent while the piercloud's plugin is disabled", () => {
+    installedPlugins.current = [makePlugin(pcPlugin.id, false)];
+    useWebApp();
+
+    renderSection();
+
+    expect(pcSection()).toBeNull();
   });
 });

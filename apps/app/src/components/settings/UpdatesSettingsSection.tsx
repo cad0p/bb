@@ -10,6 +10,7 @@ import { useAtom } from "jotai";
 import type { BbDesktopInfo } from "@bb/desktop-contract";
 import type { ProviderInfo } from "@bb/domain";
 import type {
+  PluginShellSummary,
   SystemAppUpdateResult,
   SystemAppUpdateStatus,
   SystemMobileAppReleasesResponse,
@@ -99,6 +100,7 @@ import {
   type UpdateInventoryPlugins,
 } from "@/hooks/useUpdateInventory";
 import { usePluginUpdateCheck } from "@/hooks/queries/plugin-management-queries";
+import { usePluginShellSummary } from "@/hooks/queries/plugin-shell-summary-queries";
 import { Link } from "react-router-dom";
 import { getPluginDetailRoutePath } from "@/lib/route-paths";
 import {
@@ -1709,6 +1711,52 @@ export function BbUpdatesCard({ children }: { children: ReactNode }) {
   );
 }
 
+const PC_UPDATES_PLUGIN_ID = "provider-pi-durable";
+const PC_UPDATES_PANEL_PATH = "piercloud";
+const PC_UPDATES_PANEL_ID = "updates";
+
+export function pcUpdatesPluginInstalled(
+  plugins: readonly Pick<PluginShellSummary, "id" | "enabled">[] | undefined,
+): boolean {
+  return (plugins ?? []).some(
+    (plugin) => plugin.id === PC_UPDATES_PLUGIN_ID && plugin.enabled,
+  );
+}
+
+export function pcUpdatesRoutePath(): string {
+  return `${getPluginDetailRoutePath({ pluginId: PC_UPDATES_PLUGIN_ID })}/${PC_UPDATES_PANEL_PATH}/${PC_UPDATES_PANEL_ID}`;
+}
+
+export function PcUpdatesSection() {
+  return (
+    <section aria-label="Your piercloud" data-updates-domain="pc">
+      <SettingsSection
+        title="Your piercloud"
+        description="This page reads bb's own updates, not your piercloud's. Your piercloud's releases, system patches and installs are read on its own page."
+        bodyClassName="overflow-hidden p-0"
+      >
+        <Link
+          to={pcUpdatesRoutePath()}
+          data-pc-updates-link
+          className="flex min-h-12 items-center gap-3 rounded-md px-4 py-2.5 text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span className="flex h-5 w-6 shrink-0 items-center justify-center">
+            <Icon name="Cloud" className="size-4 text-input" aria-hidden />
+          </span>
+          <span className="min-w-0 flex-1 font-medium text-foreground">
+            Your piercloud's updates
+          </span>
+          <Icon
+            name="ChevronRight"
+            className="size-4 shrink-0 text-subtle-foreground"
+            aria-hidden
+          />
+        </Link>
+      </SettingsSection>
+    </section>
+  );
+}
+
 function pluralMachines(count: number): string {
   return `${count} machine${count === 1 ? "" : "s"}`;
 }
@@ -2204,6 +2252,7 @@ const RELEASE_NOTES_PANEL_IDS: Record<ReleaseNotesRow, string> = {
 export function UpdatesSettingsSection() {
   const queryClient = useQueryClient();
   const inventory = useUpdateInventory();
+  const installedPlugins = usePluginShellSummary().data;
   const { localDaemonHostId } = useHostDaemon();
   const serverPrimaryHostId = useSystemConfig().data?.primaryHostId ?? null;
   const { desktopApi, desktopInfo, isDesktop } = useDesktopUpdateInfo();
@@ -2440,6 +2489,7 @@ export function UpdatesSettingsSection() {
 
   return (
     <div className="space-y-6">
+      {pcUpdatesPluginInstalled(installedPlugins) ? <PcUpdatesSection /> : null}
       <BbUpdatesCard>
         {serverRunsSeparately && desktopRowNeedsAttention(desktopInfo) ? (
           <>
